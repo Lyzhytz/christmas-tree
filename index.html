@@ -3,70 +3,64 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="粒子 3D 圣诞树 · Merry Christmas">
 <meta name="theme-color" content="#000000">
-<title>Merry Christmas · Christmas Tree</title>
+<title>Christmas Tree · v17.6</title>
 <style>
-  html, body { margin: 0; padding: 0; height: 100%; background: #000; }
-  body { overflow: hidden; }
-  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
-  #wrap { position: relative; width: 1600px; height: 900px; flex: 0 0 auto; transform-origin: 50% 50%; }
-  #gl, #ui { position: absolute; left: 0; top: 0; width: 1600px; height: 900px; display: block; }
-  #ui { pointer-events: none; }
+  html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hidden; }
+  #gl, #fx { position: fixed; inset: 0; display: block; width: 100vw; height: 100vh; }
+  #fx { pointer-events: none; }
 </style>
 </head>
 <body>
-<div id="stage">
-  <div id="wrap">
-    <canvas id="gl" width="1600" height="900" aria-label="Merry Christmas 粒子圣诞树"></canvas>
-    <canvas id="ui" width="1600" height="900"></canvas>
-  </div>
-</div>
+<canvas id="gl"></canvas>
+<canvas id="fx"></canvas>
 <script>
 /*!
- * Christmas Tree — 网页版
- * 移植自 GitHub 仓库 ZekangLi-Zico/Christmas-Tree 中的 tree.py
- * 原版为 pygame 粒子 3D 圣诞树；此处改写为单文件 HTML，粒子层改用 WebGL 点精灵渲染，
- * 结构与参数（粒子数量、相机、投影、配色、前景雪花、文字）与原版保持一致。
+ * Christmas Tree v17.6 — 粉紫发光粒子圣诞树
+ * 单文件、无依赖，双击即可运行。
+ * 渲染：WebGL 加法混合光斑（发光）+ 2D 叠层（背景细碎星光 / 祝福语）
  */
 (function () {
   'use strict';
 
   var TAU = Math.PI * 2;
 
-  // ================== 全局参数（与原版 tree.py 一致） ==================
+  // ================== 参数 ==================
   var CFG = {
-    WIDTH: 1600,
-    HEIGHT: 900,
-    TREE_POINTS: 50000,
-    GROUND_POINTS: 4000,
-    STAR_POINTS: 1200,
-    HEART_POINTS: 1000,
-    SNOW2D_POINTS: 10,
-    CAM_DIST: 13,
-    CAM_HEIGHT: 6.0,
-    PITCH: -0.25,
-    TREE_HEIGHT: 12.0,
-    SPIN_SPEED: 0.27          // 弧度/秒（原版 0.0045/帧 × 60fps）
+    treePoints: 46000,
+    groundPoints: 600,
+    starPoints: 900,
+    heartPoints: 900,
+    sparkPoints: 320,        // 背景细碎星光
+    camDist: 13,
+    camHeight: 6.0,
+    pitch: -0.14,
+    treeHeight: 11.0,
+    spinSpeed: 0.26,         // 弧度/秒
+    glow: 0.062,             // 单颗光斑强度（加法混合）
+    twinkleSpeed: 2.1
   };
 
-  if (Math.min(window.innerWidth, window.innerHeight) < 720) {
-    CFG.TREE_POINTS = 30000;
-    CFG.GROUND_POINTS = 2600;
-    CFG.STAR_POINTS = 800;
-    CFG.HEART_POINTS = 700;
+  var small = Math.min(window.innerWidth, window.innerHeight) < 700;
+  if (small) {
+    CFG.treePoints = 26000;
+    CFG.groundPoints = 400;
+    CFG.starPoints = 600;
+    CFG.heartPoints = 600;
+    CFG.sparkPoints = 180;
   }
 
-  var W = CFG.WIDTH;
-  var H = CFG.HEIGHT;
-  var TH = CFG.TREE_HEIGHT;
-
-  var wrap = document.getElementById('wrap');
   var glCanvas = document.getElementById('gl');
-  var uiCanvas = document.getElementById('ui');
-  var ui = uiCanvas.getContext('2d');
+  var fxCanvas = document.getElementById('fx');
+  var fx = fxCanvas.getContext('2d');
 
-  // ================== 随机工具 ==================
+  var gl = glCanvas.getContext('webgl', {
+    alpha: false, antialias: false, depth: false, premultipliedAlpha: false
+  });
+
+  var W = 1, H = 1, DPR = 1;
+
+  // ================== 随机 ==================
   function randInt(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
   function uniform(a, b) { return a + Math.random() * (b - a); }
   function gauss(mu, sigma) {
@@ -76,24 +70,28 @@
     return mu + sigma * Math.sqrt(-2 * Math.log(u)) * Math.cos(TAU * v);
   }
 
-  // ================== 粒子数据 ==================
-  var PX = [], PY = [], PZ = [], PR = [], PG = [], PB = [];
-  function addPoint(x, y, z, r, g, b) {
-    PX.push(x); PY.push(y); PZ.push(z); PR.push(r); PG.push(g); PB.push(b);
+  // ================== 粒子 ==================
+  var PX = [], PY = [], PZ = [], PR = [], PG = [], PB = [], PP = [];
+  function add(x, y, z, r, g, b) {
+    PX.push(x); PY.push(y); PZ.push(z);
+    PR.push(r / 255); PG.push(g / 255); PB.push(b / 255);
+    PP.push(Math.random() * TAU);
   }
 
-  // 树：70% 螺旋灯带（底部密、顶部稀）+ 30% 蓬松填充
+  var TH = CFG.treeHeight;
+
+  // 树：70% 螺旋灯带 + 30% 蓬松填充，粉紫色系
   function genTree() {
     var loops = 9;
-    var spiralN = Math.floor(CFG.TREE_POINTS * 0.7);
-    var i, u, h, y, baseR, bw, t, ang, rad, x, z, mid, G, B, g, b;
+    var spiralN = Math.floor(CFG.treePoints * 0.45);
+    var i, u, h, y, baseR, bw, t, ang, rad, x, z, r, g, b;
 
     for (i = 0; i < spiralN; i++) {
       u = Math.random();
       h = Math.pow(u, 1.6);
       y = TH * h + 0.2;
 
-      baseR = Math.pow(1 - h, 1.1) * 3.2;
+      baseR = Math.pow(1 - h, 1.1) * 2.0;
       bw = Math.max(0, Math.sin((h * 5.8 + 0.15) * TAU));
       baseR *= 1 + 0.65 * bw;
 
@@ -103,25 +101,24 @@
       x = Math.cos(ang) * rad;
       z = Math.sin(ang) * rad;
 
-      mid = Math.max(0.15, 1 - Math.abs(h - 0.55) * 1.5);
-      G = 155 + Math.floor(90 * mid);
-      B = 185 + Math.floor(70 * mid);
-      g = Math.min(255, G + randInt(-15, 20));
-      b = Math.min(255, B + randInt(-15, 35));
+      // 底部偏紫，往上偏粉
+      r = 255;
+      g = Math.min(255, Math.max(130, Math.floor(158 + h * 50 + randInt(-14, 18))));
+      b = Math.min(255, Math.floor(246 - h * 10 + randInt(-8, 12)));
 
-      if (Math.random() < 0.08) {
-        g = 255 - randInt(0, 35);
-        b = 230 + randInt(0, 25);
+      if (Math.random() < 0.09) {          // 更亮的小灯
+        g = randInt(215, 252);
+        b = randInt(240, 255);
       }
-      addPoint(x, y, z, 255, g, b);
+      add(x, y, z, r, g, b);
     }
 
-    var fillN = CFG.TREE_POINTS - spiralN;
+    var fillN = CFG.treePoints - spiralN;
     for (i = 0; i < fillN; i++) {
       h = Math.pow(Math.random(), 1.9);
       y = TH * h + 0.2 + uniform(-0.08, 0.08);
 
-      baseR = Math.pow(1 - h, 1.1) * 4.3;
+      baseR = Math.pow(1 - h, 1.1) * 2.6;
       bw = Math.max(0, Math.sin((h * 5.8 + 0.15) * TAU));
       baseR *= 1 + 0.65 * bw;
 
@@ -130,47 +127,47 @@
       x = Math.cos(ang) * rad + uniform(-0.08, 0.08);
       z = Math.sin(ang) * rad + uniform(-0.08, 0.08);
 
-      addPoint(x, y, z, 255, randInt(165, 225), randInt(190, 250));
+      add(x, y, z, 255, randInt(175, 220), randInt(232, 255));
     }
   }
 
-  // 地面法阵光环
+  // 地面法阵光环：淡紫
   function genGround() {
     var rings = [4.6, 6.0, 7.4, 8.8, 10.2, 11.4];
-    for (var i = 0; i < CFG.GROUND_POINTS; i++) {
+    for (var i = 0; i < CFG.groundPoints; i++) {
       var ring = rings[randInt(0, rings.length - 1)];
       var r = gauss(ring, 0.3);
       var th = Math.random() * TAU;
-      var c = Math.random() < 0.15 ? randInt(235, 255) : randInt(190, 235);
-      addPoint(Math.cos(th) * r, -0.25, Math.sin(th) * r, c, c, 255);
+      var c = Math.random() < 0.18 ? randInt(190, 225) : randInt(140, 185);
+      add(Math.cos(th) * r, -0.25, Math.sin(th) * r, c, c, 255);
     }
   }
 
-  // 空中亮点
+  // 空中星点
   function genStars() {
-    for (var i = 0; i < CFG.STAR_POINTS; i++) {
-      var base = randInt(215, 255);
-      addPoint(uniform(-18, 18), uniform(3, 18), uniform(-18, 18), base, base, 255);
+    for (var i = 0; i < CFG.starPoints; i++) {
+      var base = randInt(210, 255);
+      add(uniform(-20, 20), uniform(3, 19), uniform(-20, 20), base, base, 255);
     }
   }
 
-  // 树顶 3D 爱心：(x²+y²-1)³ - x²y³ <= 0
+  // 树顶 3D 爱心
   function genHeart() {
     var scale = 0.9, topY = TH + 0.05, count = 0;
-    while (count < CFG.HEART_POINTS) {
+    while (count < CFG.heartPoints) {
       var x = uniform(-1.3, 1.3);
       var y = uniform(-1.4, 1.4);
       var f = Math.pow(x * x + y * y - 1, 3) - x * x * (y * y * y);
       if (f <= 0) {
         var dist = Math.sqrt(x * x + y * y);
         var factor = Math.max(0.35, 1.15 - 0.5 * dist);
-        addPoint(
+        add(
           x * scale * 0.8,
           topY + (y + 1.0) * scale * 0.5,
           uniform(-0.18, 0.18),
           255,
-          Math.max(120, Math.min(255, Math.floor(130 * factor + 80))),
-          Math.max(120, Math.min(255, Math.floor(190 * factor + 70)))
+          Math.max(90, Math.min(190, Math.floor(120 * factor + 40))),
+          Math.max(150, Math.min(240, Math.floor(200 * factor + 70)))
         );
         count++;
       }
@@ -182,28 +179,26 @@
   var N = PX.length;
   var positions = new Float32Array(N * 3);
   var colors = new Float32Array(N * 3);
-  for (var pi = 0; pi < N; pi++) {
-    positions[pi * 3] = PX[pi];
-    positions[pi * 3 + 1] = PY[pi];
-    positions[pi * 3 + 2] = PZ[pi];
-    colors[pi * 3] = PR[pi] / 255;
-    colors[pi * 3 + 1] = PG[pi] / 255;
-    colors[pi * 3 + 2] = PB[pi] / 255;
+  var phases = new Float32Array(N);
+
+  for (var i = 0; i < N; i++) {
+    positions[i * 3] = PX[i];
+    positions[i * 3 + 1] = PY[i];
+    positions[i * 3 + 2] = PZ[i];
+    colors[i * 3] = PR[i];
+    colors[i * 3 + 1] = PG[i];
+    colors[i * 3 + 2] = PB[i];
+    phases[i] = PP[i];
   }
 
-  // ================== WebGL 渲染 ==================
-  var gl = glCanvas.getContext('webgl', {
-    alpha: false, antialias: false, depth: true,
-    premultipliedAlpha: false, preserveDrawingBuffer: false
-  }) || glCanvas.getContext('experimental-webgl');
-
+  // ================== 着色器 ==================
   var VERT = [
-    'precision highp float;',
     'attribute vec3 aPos;',
     'attribute vec3 aColor;',
+    'attribute float aPhase;',
     'uniform float uCosA, uSinA, uCosP, uSinP;',
     'uniform float uCamDist, uCamHeight, uFocal;',
-    'uniform float uW, uH, uScale;',
+    'uniform float uW, uH, uScale, uTime, uTwinkle;',
     'varying vec3 vColor;',
     'void main() {',
     '  float xz = aPos.x * uCosA - aPos.z * uSinA;',
@@ -211,29 +206,32 @@
     '  float yp = aPos.y * uCosP - zz * uSinP;',
     '  float zp = aPos.y * uSinP + zz * uCosP + uCamDist;',
     '  yp -= uCamHeight;',
-    '  vColor = aColor;',
-    '  if (zp <= 0.1) {',
-    '    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);',
-    '    gl_PointSize = 0.0;',
-    '    return;',
-    '  }',
+    '  if (zp <= 0.1) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; vColor = vec3(0.0); return; }',
     '  float f = uFocal / zp;',
     '  float sx = uW * 0.5 + xz * f;',
     '  float sy = uH * 0.5 - yp * f;',
-    '  float sz = clamp(floor(3.6 - zp * 0.13), 1.0, 4.0);',
-    '  gl_PointSize = (sz * 2.0 + 1.0) * uScale;',
-    '  float ndcZ = clamp(zp * 0.05 - 1.0, -1.0, 1.0);',
-    '  gl_Position = vec4(sx / uW * 2.0 - 1.0, 1.0 - sy / uH * 2.0, ndcZ, 1.0);',
+    // 光斑尺寸随距离轻微变化
+    '  float sz = 6.0 + 6.0 * clamp(1.0 - zp * 0.045, 0.0, 1.0);',
+    '  gl_PointSize = sz * uScale;',
+    // 每颗独立闪烁
+    '  float tw = 0.55 + 0.45 * sin(uTime * uTwinkle + aPhase);',
+    '  float depthFade = clamp(1.15 - zp * 0.013, 0.5, 1.0);',
+    '  vColor = aColor * tw * depthFade;',
+    '  gl_Position = vec4(sx / uW * 2.0 - 1.0, 1.0 - sy / uH * 2.0, 0.0, 1.0);',
     '}'
   ].join('\n');
 
   var FRAG = [
     'precision mediump float;',
+    'uniform float uGlow;',
     'varying vec3 vColor;',
     'void main() {',
-    '  vec2 d = gl_PointCoord - vec2(0.5);',
-    '  if (dot(d, d) > 0.25) discard;',
-    '  gl_FragColor = vec4(vColor, 1.0);',
+    '  vec2 p = gl_PointCoord - vec2(0.5);',
+    '  float d2 = dot(p, p);',
+    // 高斯式衰减，形成柔和光晕
+    '  float a = exp(-d2 * 11.0) * uGlow;',
+    '  if (a < 0.002) discard;',
+    '  gl_FragColor = vec4(vColor, a);',
     '}'
   ].join('\n');
 
@@ -241,9 +239,7 @@
     var sh = gl.createShader(type);
     gl.shaderSource(sh, src);
     gl.compileShader(sh);
-    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      throw new Error('shader: ' + gl.getShaderInfoLog(sh));
-    }
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
     return sh;
   }
 
@@ -251,169 +247,175 @@
   gl.attachShader(program, compile(gl.VERTEX_SHADER, VERT));
   gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAG));
   gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    throw new Error('program: ' + gl.getProgramInfoLog(program));
-  }
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
   gl.useProgram(program);
 
   var aPos = gl.getAttribLocation(program, 'aPos');
   var aColor = gl.getAttribLocation(program, 'aColor');
-  var U = {
-    cosA: gl.getUniformLocation(program, 'uCosA'),
-    sinA: gl.getUniformLocation(program, 'uSinA'),
-    cosP: gl.getUniformLocation(program, 'uCosP'),
-    sinP: gl.getUniformLocation(program, 'uSinP'),
-    camDist: gl.getUniformLocation(program, 'uCamDist'),
-    camHeight: gl.getUniformLocation(program, 'uCamHeight'),
-    focal: gl.getUniformLocation(program, 'uFocal'),
-    w: gl.getUniformLocation(program, 'uW'),
-    h: gl.getUniformLocation(program, 'uH'),
-    scale: gl.getUniformLocation(program, 'uScale')
-  };
+  var aPhase = gl.getAttribLocation(program, 'aPhase');
 
-  var posBuf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(aPos);
-  gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+  var U = {};
+  ['uCosA', 'uSinA', 'uCosP', 'uSinP', 'uCamDist', 'uCamHeight', 'uFocal',
+   'uW', 'uH', 'uScale', 'uTime', 'uTwinkle', 'uGlow'].forEach(function (n) {
+    U[n] = gl.getUniformLocation(program, n);
+  });
 
-  var colBuf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, colors, gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(aColor);
-  gl.vertexAttribPointer(aColor, 3, gl.FLOAT, false, 0, 0);
+  function bindBuf(loc, data, size) {
+    var b = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  }
+  bindBuf(aPos, positions, 3);
+  bindBuf(aColor, colors, 3);
+  bindBuf(aPhase, phases, 1);
 
-  gl.enable(gl.DEPTH_TEST);
-  gl.depthFunc(gl.LESS);
+  gl.uniform1f(U.uCosP, Math.cos(CFG.pitch));
+  gl.uniform1f(U.uSinP, Math.sin(CFG.pitch));
+  gl.uniform1f(U.uCamDist, CFG.camDist);
+  gl.uniform1f(U.uCamHeight, CFG.camHeight);
+  gl.uniform1f(U.uTwinkle, CFG.twinkleSpeed);
+  gl.uniform1f(U.uGlow, CFG.glow);
+
+  // 发光叠加
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+  gl.disable(gl.DEPTH_TEST);
   gl.clearColor(0, 0, 0, 1);
 
-  gl.uniform1f(U.cosP, Math.cos(CFG.PITCH));
-  gl.uniform1f(U.sinP, Math.sin(CFG.PITCH));
-  gl.uniform1f(U.camDist, CFG.CAM_DIST);
-  gl.uniform1f(U.camHeight, CFG.CAM_HEIGHT);
-  gl.uniform1f(U.focal, H * 0.63);
-  gl.uniform1f(U.w, W);
-  gl.uniform1f(U.h, H);
-
-  // ================== 分辨率自适应 ==================
-  var scaleFactor = -1;
-
+  // ================== 尺寸 ==================
   function resize() {
-    var vw = window.innerWidth, vh = window.innerHeight;
-    var fit = Math.min(vw / W, vh / H);
-    // 小屏不留黑边也能看，但保持构图完整
-    wrap.style.transform = 'scale(' + fit + ')';
+    W = window.innerWidth;
+    H = window.innerHeight;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
 
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
-    var rs = Math.min(2, Math.max(1, dpr * fit));
-    if (Math.abs(rs - scaleFactor) > 0.01) {
-      scaleFactor = rs;
-      var cw = Math.round(W * rs), ch = Math.round(H * rs);
-      glCanvas.width = cw; glCanvas.height = ch;
-      uiCanvas.width = cw; uiCanvas.height = ch;
-      glCanvas.style.width = W + 'px'; glCanvas.style.height = H + 'px';
-      uiCanvas.style.width = W + 'px'; uiCanvas.style.height = H + 'px';
-      gl.viewport(0, 0, cw, ch);
-      gl.uniform1f(U.scale, rs);
+    var gw = Math.round(W * DPR), gh = Math.round(H * DPR);
+    glCanvas.width = gw; glCanvas.height = gh;
+    fxCanvas.width = gw; fxCanvas.height = gh;
+    gl.viewport(0, 0, gw, gh);
+
+    gl.uniform1f(U.uW, W);
+    gl.uniform1f(U.uH, H);
+    gl.uniform1f(U.uScale, DPR);
+    // 焦距按高度取，保证横屏/竖屏下树占画面的比例接近
+    gl.uniform1f(U.uFocal, H * 0.58);
+
+    fx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    seedSparks();
+  }
+
+  // ================== 背景细碎星光 ==================
+  var sparks = [];
+  function seedSparks() {
+    sparks.length = 0;
+    var n = Math.round(CFG.sparkPoints * (W * H) / (1280 * 800));
+    n = Math.max(CFG.sparkPoints / 2, Math.min(1600, n));
+    for (var i = 0; i < n; i++) {
+      sparks.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: uniform(0.6, 2.0),
+        vy: uniform(4, 16),
+        drift: uniform(-6, 6),
+        ph: Math.random() * TAU,
+        sp: uniform(0.8, 2.4),
+        a: uniform(0.25, 0.9)
+      });
     }
   }
 
-  resize();
-  window.addEventListener('resize', resize);
-
-  // ================== 前景大雪花 + 文字（2D 叠加层） ==================
-  var flakes = [];
-  function seedFlake(f) {
-    f.x = uniform(0, W);
-    f.y = uniform(-80, -10);
-    f.r = uniform(10, 16);
-    f.v = uniform(30, 45);
-    f.life = (H + 80 - f.y) / f.v;
-    f.maxLife = f.life;
-    return f;
-  }
-  for (var fi = 0; fi < CFG.SNOW2D_POINTS; fi++) { flakes.push(seedFlake({})); }
-
-  function updateSnow(dt) {
-    for (var i = 0; i < flakes.length; i++) {
-      var f = flakes[i];
-      f.y += f.v * dt;
-      f.life -= dt;
-      if (f.life <= 0 || f.y > H + 50) seedFlake(f);
-    }
+  var spriteCache = {};
+  function starSprite(r) {
+    var key = Math.round(r * 10);
+    if (spriteCache[key]) return spriteCache[key];
+    var d = Math.max(4, Math.ceil(r * 6));
+    var cv = document.createElement('canvas');
+    cv.width = d; cv.height = d;
+    var c2 = cv.getContext('2d');
+    var g = c2.createRadialGradient(d / 2, d / 2, 0, d / 2, d / 2, d / 2);
+    g.addColorStop(0, 'rgba(255,240,255,1)');
+    g.addColorStop(0.35, 'rgba(255,190,246,0.55)');
+    g.addColorStop(1, 'rgba(200,150,255,0)');
+    c2.fillStyle = g;
+    c2.fillRect(0, 0, d, d);
+    spriteCache[key] = { cv: cv, half: d / 2 };
+    return spriteCache[key];
   }
 
-  function drawUI() {
-    var rs = scaleFactor;
-    ui.setTransform(rs, 0, 0, rs, 0, 0);
-    ui.clearRect(0, 0, W, H);
+  function drawSparks(t) {
+    for (var i = 0; i < sparks.length; i++) {
+      var s = sparks[i];
+      s.y += s.vy * dtLast;
+      s.x += Math.sin(t * 0.6 + s.ph) * s.drift * dtLast;
+      if (s.y > H + 4) { s.y = -4; s.x = Math.random() * W; }
+      if (s.x < -4) s.x = W + 4; else if (s.x > W + 4) s.x = -4;
 
-    // 文字
-    ui.fillStyle = '#fff';
-    ui.textAlign = 'left';
-    ui.textBaseline = 'top';
-    ui.font = "45px 'Monotype Corsiva', 'Segoe Script', 'Lucida Handwriting', cursive";
-    ui.fillText('Merry Christmas', 40, H / 3);
-    // 第二行是一个中文字，用书法字体，避免落到西文手写体上
-    ui.font = "52px 'KaiTi', 'STKaiti', 'Kaiti SC', 'SimSun', 'Microsoft YaHei', serif";
-    ui.fillText('梅', 42, H / 3 + 58);
-
-    // 雪花：多层同心圆，越靠边缘越淡
-    for (var i = 0; i < flakes.length; i++) {
-      var f = flakes[i];
-      if (f.maxLife <= 0) continue;
-      var phase = f.life / f.maxLife;
-      var alpha = phase > 0.3 ? 255 : Math.floor(255 * (phase / 0.3));
-      alpha = Math.max(0, Math.min(255, alpha));
-
-      var cx = Math.round(f.x), cy = Math.round(f.y);
-      var sizes = [f.r * 1.3, f.r, f.r * 0.75, f.r * 0.55, f.r * 0.45];
-      var alphas = [alpha / 20, alpha / 12, alpha / 6, alpha / 3, alpha];
-
-      for (var k = 0; k < 5; k++) {
-        var a = Math.floor(alphas[k]);
-        if (a <= 0) continue;
-        ui.fillStyle = 'rgba(255,255,255,' + (a / 255).toFixed(3) + ')';
-        ui.beginPath();
-        ui.arc(cx, cy, Math.max(1, Math.round(sizes[k])), 0, TAU);
-        ui.fill();
-      }
+      var tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * s.sp + s.ph));
+      var sp = starSprite(s.r);
+      fx.globalAlpha = s.a * tw;
+      fx.drawImage(sp.cv, s.x - sp.half, s.y - sp.half);
     }
+    fx.globalAlpha = 1;
+  }
+
+  // ================== 文字 ==================
+  function drawText() {
+    var base = Math.max(16, Math.min(W, H) * 0.045);
+    var x = Math.min(W, H) * 0.05;
+    var y = H * 0.36;
+
+    fx.textAlign = 'left';
+    fx.textBaseline = 'top';
+
+    fx.fillStyle = 'rgba(255,255,255,0.92)';
+    fx.font = base + "px 'Monotype Corsiva', 'Segoe Script', 'Lucida Handwriting', cursive";
+    fx.fillText('Merry Christmas', x, y);
+
+    fx.fillStyle = 'rgba(255,255,255,0.85)';
+    fx.font = (base * 1.5) + "px 'KaiTi', 'STKaiti', 'Kaiti SC', 'SimSun', serif";
+    fx.fillText('梅', x + base * 0.04, y + base * 1.22);
   }
 
   // ================== 主循环 ==================
-  var angle = 0, last = 0, rafId = 0;
+  var angle = 0, last = 0, elapsed = 0, dtLast = 0.016, raf = 0;
 
   function frame(now) {
     if (!last) last = now;
     var dt = (now - last) / 1000;
     last = now;
-    if (dt > 0.12) dt = 0.12;
+    if (dt > 0.1) dt = 0.1;
+    dtLast = dt;
+    elapsed += dt;
 
-    angle += CFG.SPIN_SPEED * dt;
+    angle += CFG.spinSpeed * dt;
     if (angle > TAU) angle -= TAU;
 
-    gl.uniform1f(U.cosA, Math.cos(angle));
-    gl.uniform1f(U.sinA, Math.sin(angle));
-    gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
+    gl.uniform1f(U.uCosA, Math.cos(angle));
+    gl.uniform1f(U.uSinA, Math.sin(angle));
+    gl.uniform1f(U.uTime, elapsed);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.drawArrays(gl.POINTS, 0, N);
 
-    updateSnow(dt);
-    drawUI();
+    fx.clearRect(0, 0, W, H);
+    drawSparks(elapsed);
+    drawText();
 
-    rafId = requestAnimationFrame(frame);
+    raf = requestAnimationFrame(frame);
   }
 
-  rafId = requestAnimationFrame(frame);
+  resize();
+  window.addEventListener('resize', function () {
+    // 防抖，避免拖动窗口时频繁重建
+    clearTimeout(window.__rz);
+    window.__rz = setTimeout(resize, 120);
+  });
+
+  raf = requestAnimationFrame(frame);
 
   document.addEventListener('visibilitychange', function () {
-    if (document.hidden) {
-      cancelAnimationFrame(rafId);
-      last = 0;
-    } else {
-      last = 0;
-      rafId = requestAnimationFrame(frame);
-    }
+    if (document.hidden) { cancelAnimationFrame(raf); last = 0; }
+    else { last = 0; raf = requestAnimationFrame(frame); }
   });
 })();
 </script>
