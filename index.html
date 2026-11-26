@@ -354,7 +354,9 @@
     ui.textBaseline = 'top';
     ui.font = "45px 'Monotype Corsiva', 'Segoe Script', 'Lucida Handwriting', cursive";
     ui.fillText('Merry Christmas', 40, H / 3);
-    ui.fillText('647', 40, H / 3 + 45 * 1.35 + 10);
+    // 第二行是一个中文字，用书法字体，避免落到西文手写体上
+    ui.font = "52px 'KaiTi', 'STKaiti', 'Kaiti SC', 'SimSun', 'Microsoft YaHei', serif";
+    ui.fillText('梅', 42, H / 3 + 58);
 
     // 雪花：多层同心圆，越靠边缘越淡
     for (var i = 0; i < flakes.length; i++) {
